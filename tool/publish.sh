@@ -23,8 +23,11 @@
 # CocoaPods rejects an ios/ directory with two podspecs, so the other brand's
 # podspec is moved aside (and listed in .pubignore) for the duration of the
 # publish. pubspec.yaml / README.md are swapped and `publish_to: none` is
-# stripped. Those edits are marked assume-unchanged so pub sees a clean git
-# tree. Backups live outside the repo. Everything is restored on exit.
+# stripped. Tests import package:vwo_fme_flutter_sdk; for the Wingify publish
+# those imports are rewritten to package:wingify_fme_flutter_sdk so pub's
+# analyzer resolves them to this package. Those edits are marked
+# assume-unchanged so pub sees a clean git tree. Backups live outside the
+# repo. Everything is restored on exit.
 # tool/publish.sh itself is ignored by the clean-tree check.
 set -euo pipefail
 
@@ -33,6 +36,7 @@ readonly NC='\033[0m'
 readonly RELEASE_IGNORED_PATH='tool/publish.sh'
 
 GIT_ASSUME_UNCHANGED=()
+REWRITTEN_DART_FILES=()
 BACKUP_DIR=""
 
 log() {
@@ -278,6 +282,15 @@ restore() {
     if [[ -n "${IOS_PODSPEC_EXCLUDE:-}" && -f "$BACKUP_DIR/excluded.podspec" && ! -e "$IOS_PODSPEC_EXCLUDE" ]]; then
       mv "$BACKUP_DIR/excluded.podspec" "$IOS_PODSPEC_EXCLUDE"
     fi
+    if [[ ${#REWRITTEN_DART_FILES[@]} -gt 0 ]]; then
+      local rel
+      for rel in "${REWRITTEN_DART_FILES[@]}"; do
+        if [[ -f "$BACKUP_DIR/dart/$rel" ]]; then
+          cp "$BACKUP_DIR/dart/$rel" "$rel"
+        fi
+      done
+      REWRITTEN_DART_FILES=()
+    fi
     rm -rf "$BACKUP_DIR"
     BACKUP_DIR=""
   fi
@@ -331,6 +344,25 @@ fi
 if [[ -e "$IOS_PODSPEC_EXCLUDE" ]]; then
   err "ERROR: alternate podspec $IOS_PODSPEC_EXCLUDE is still in the tree."
   exit 1
+fi
+
+# pub publish analyzes test/. Those files import package:vwo_fme_flutter_sdk,
+# which only resolves while the pubspec name is vwo_fme_flutter_sdk. Point them
+# at the package being published so symbols such as FmeConfig resolve locally.
+if [[ "$EXPECTED_NAME" != "vwo_fme_flutter_sdk" ]]; then
+  dart_file=""
+  while IFS= read -r dart_file; do
+    [[ -z "$dart_file" ]] && continue
+    if ! grep -q 'package:vwo_fme_flutter_sdk/' "$dart_file"; then
+      continue
+    fi
+    mkdir -p "$BACKUP_DIR/dart/$(dirname "$dart_file")"
+    cp "$dart_file" "$BACKUP_DIR/dart/$dart_file"
+    git_assume_unchanged "$dart_file"
+    perl -pi -e 's#package:vwo_fme_flutter_sdk/#package:'"$EXPECTED_NAME"'/#g' "$dart_file"
+    REWRITTEN_DART_FILES+=("$dart_file")
+  done < <(find test -name '*.dart' -type f | sort)
+  log "Rewrote ${#REWRITTEN_DART_FILES[@]} test file(s) to import package:${EXPECTED_NAME}/"
 fi
 
 if git rev-parse --is-inside-work-tree &>/dev/null; then
